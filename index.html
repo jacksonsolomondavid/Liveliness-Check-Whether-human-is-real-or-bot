@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Liveness Check</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom styles for visual cues */
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        #video-container {
+            position: relative;
+            width: 100%;
+            max-width: 640px;
+            aspect-ratio: 16 / 9;
+            border-radius: 0.75rem;
+            overflow: hidden;
+        }
+        #video-feed {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror effect */
+        }
+        .visual-cue {
+            position: absolute;
+            background-color: rgba(255, 255, 255, 0.9);
+            border: 3px solid #007bff;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            display: none; /* Hidden by default */
+            box-shadow: 0 0 15px rgba(0, 123, 255, 0.8);
+            transition: all 0.3s ease-in-out;
+        }
+        #cue-up-right { top: 5%; right: 5%; }
+        #cue-up-left { top: 5%; left: 5%; }
+        #cue-down-right { bottom: 5%; right: 5%; }
+        #cue-down-left { bottom: 5%; left: 5%; }
+
+        .arrow-cue {
+            position: absolute;
+            font-size: 4rem;
+            color: rgba(255, 255, 255, 0.9);
+            text-shadow: 0 0 10px #007bff;
+            display: none; /* Hidden by default */
+        }
+        #cue-left { left: 5%; top: 50%; transform: translateY(-50%); } /* Arrow pointing left */
+        #cue-right { right: 5%; top: 50%; transform: translateY(-50%); } /* Arrow pointing right */
+        #cue-up { top: 5%; left: 50%; transform: translateX(-50%); }
+        #cue-down { bottom: 5%; left: 50%; transform: translateX(-50%); }
+        
+        .action-cue {
+            position: absolute;
+            font-size: 4rem;
+            color: rgba(255, 255, 255, 0.9);
+            text-shadow: 0 0 10px #007bff;
+            display: none;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-2xl text-center">
+        <h1 class="text-4xl font-bold mb-2">Liveness Verification</h1>
+        <p class="text-gray-400 mb-6">Please follow the on-screen instructions to verify you're a live person.</p>
+
+        <div id="video-container" class="bg-gray-800 shadow-lg mx-auto">
+            <video id="video-feed" autoplay playsinline muted></video>
+            <div id="cue-up-right" class="visual-cue"></div>
+            <div id="cue-up-left" class="visual-cue"></div>
+            <div id="cue-down-right" class="visual-cue"></div>
+            <div id="cue-down-left" class="visual-cue"></div>
+            <div id="cue-left" class="arrow-cue">&larr;</div>
+            <div id="cue-right" class="arrow-cue">&rarr;</div>
+            <div id="cue-up" class="arrow-cue">&uarr;</div>
+            <div id="cue-down" class="arrow-cue">&darr;</div>
+            <div id="cue-smile" class="action-cue">😁</div>
+        </div>
+
+        <div id="status-box" class="mt-6 p-4 rounded-lg bg-gray-800 w-full min-h-[100px] flex flex-col items-center justify-center">
+            <p id="instruction-text" class="text-xl font-semibold text-cyan-400">Waiting to start...</p>
+            <p id="feedback-text" class="text-lg text-gray-300 mt-1"></p>
+        </div>
+
+        <button id="start-button" class="mt-6 bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-8 rounded-lg text-xl transition duration-300">
+            Start Liveness Check
+        </button>
+
+        <div id="result-modal" class="hidden fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50">
+            <div id="result-content" class="bg-gray-800 p-8 rounded-xl shadow-2xl text-center w-11/12 max-w-md">
+                <h2 id="result-title" class="text-3xl font-bold mb-4"></h2>
+                <p id="result-message" class="text-lg"></p>
+                <button id="retry-button" class="mt-6 bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-6 rounded-lg">
+                    Try Again
+                </button>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('video-feed');
+        const startButton = document.getElementById('start-button');
+        const instructionText = document.getElementById('instruction-text');
+        const feedbackText = document.getElementById('feedback-text');
+        const statusBox = document.getElementById('status-box');
+        
+        const resultModal = document.getElementById('result-modal');
+        const resultContent = document.getElementById('result-content');
+        const resultTitle = document.getElementById('result-title');
+        const resultMessage = document.getElementById('result-message');
+        const retryButton = document.getElementById('retry-button');
+        
+        const cues = {
+            'up-right': document.getElementById('cue-up-right'),
+            'up-left': document.getElementById('cue-up-left'),
+            'down-right': document.getElementById('cue-down-right'),
+            'down-left': document.getElementById('cue-down-left'),
+            'left': document.getElementById('cue-left'),
+            'right': document.getElementById('cue-right'),
+            'up': document.getElementById('cue-up'),
+            'down': document.getElementById('cue-down'),
+            'smile': document.getElementById('cue-smile')
+        };
+        
+        let ws;
+        let stream;
+        let frameInterval;
+        const FRAME_RATE = 10; // Send 10 frames per second
+
+        // --- WebSocket Logic ---
+        function connectWebSocket() {
+            // Use 'ws' for local development and 'wss' for production with HTTPS
+            const wsUrl = `ws://localhost:8000/ws`;
+            ws = new WebSocket(wsUrl);
+
+            ws.onopen = () => {
+                console.log('WebSocket connection established.');
+                instructionText.textContent = "Connected! Starting check...";
+                feedbackText.textContent = "";
+                // Start sending frames after connection is open
+                frameInterval = setInterval(sendFrame, 1000 / FRAME_RATE);
+            };
+
+            ws.onmessage = (event) => {
+                const data = JSON.parse(event.data);
+                console.log('Received from server:', data);
+                handleServerMessage(data);
+            };
+
+            ws.onclose = (event) => {
+                // Log details for debugging. A clean close is normal.
+                console.log(`WebSocket connection closed. Code: ${event.code}, Reason: '${event.reason}', Was clean: ${event.wasClean}`);
+                stopLivenessCheck();
+            };
+
+            ws.onerror = (error) => {
+                // This error almost always means the backend server is not running or is unreachable.
+                console.error('WebSocket error:', error);
+                // Use the result modal to make the connection error very clear to the user.
+                showFinalResult(false, "Connection Error: Could not connect to the server. Please ensure the Python backend is running and try again.");
+                // stopLivenessCheck() is called inside showFinalResult.
+            };
+        }
+
+        function handleServerMessage(data) {
+            switch (data.type) {
+                case 'instruction':
+                    instructionText.textContent = data.message;
+                    feedbackText.textContent = "Follow the new instruction.";
+                    statusBox.className = 'mt-6 p-4 rounded-lg bg-gray-800 w-full min-h-[100px] flex flex-col items-center justify-center'; // Reset color
+                    showVisualCue(data.direction);
+                    break;
+                case 'feedback':
+                    feedbackText.textContent = data.message;
+                    if (data.success) {
+                        statusBox.className = 'mt-6 p-4 rounded-lg bg-green-900 w-full min-h-[100px] flex flex-col items-center justify-center transition-colors duration-300';
+                    } else {
+                        statusBox.className = 'mt-6 p-4 rounded-lg bg-red-900 w-full min-h-[100px] flex flex-col items-center justify-center transition-colors duration-300';
+                    }
+                    break;
+                case 'final_result':
+                    showFinalResult(data.success, data.message);
+                    break;
+            }
+        }
+
+        function sendFrame() {
+            if (ws && ws.readyState === WebSocket.OPEN && videoElement.readyState >= 2) {
+                const canvas = document.createElement('canvas');
+                canvas.width = videoElement.videoWidth;
+                canvas.height = videoElement.videoHeight;
+                const context = canvas.getContext('2d');
+                // Flip the image horizontally before sending to match the mirrored view
+                context.translate(canvas.width, 0);
+                context.scale(-1, 1);
+                context.drawImage(videoElement, 0, 0, canvas.width, canvas.height);
+                
+                // Get the data URL and send it
+                const dataUrl = canvas.toDataURL('image/jpeg', 0.5); // Use JPEG for smaller size
+                ws.send(dataUrl);
+            }
+        }
+
+        // --- UI and Video Logic ---
+        async function startCamera() {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } });
+                videoElement.srcObject = stream;
+                return new Promise((resolve) => {
+                    videoElement.onloadedmetadata = () => {
+                        resolve(true);
+                    };
+                });
+            } catch (err) {
+                console.error("Error accessing camera:", err);
+                instructionText.textContent = "Camera access denied.";
+                feedbackText.textContent = "Please allow camera access in your browser settings to continue.";
+                return false;
+            }
+        }
+
+        function stopCamera() {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+            videoElement.srcObject = null;
+        }
+
+        function stopLivenessCheck() {
+            clearInterval(frameInterval);
+            frameInterval = null;
+            hideAllCues();
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.close();
+            }
+        }
+
+        function showVisualCue(direction) {
+            hideAllCues();
+            const cueElement = cues[direction];
+            if (cueElement) {
+                cueElement.style.display = 'block';
+            }
+            else {
+                console.warn("No visual cue element for direction:", direction);
+            }
+        }
+
+        function hideAllCues() {
+            for (const key in cues) {
+                if (cues.hasOwnProperty(key)) {
+                    cues[key].style.display = 'none';
+                }
+            }
+        }
+        
+        function showFinalResult(success, message) {
+            stopLivenessCheck();
+            stopCamera();
+            
+            resultTitle.textContent = success ? "Verification Successful" : "Verification Failed";
+            resultMessage.textContent = message;
+            
+            resultContent.classList.remove('bg-red-800', 'bg-green-800');
+            resultContent.classList.add(success ? 'bg-green-800' : 'bg-red-800');
+            
+            resultModal.classList.remove('hidden');
+            startButton.disabled = false;
+            startButton.textContent = "Start Liveness Check";
+            startButton.classList.remove('hidden');
+        }
+
+        // --- Event Listeners ---
+        startButton.addEventListener('click', async () => {
+            startButton.disabled = true;
+            startButton.textContent = "Connecting...";
+            
+            const cameraStarted = await startCamera();
+            if (cameraStarted) {
+                startButton.classList.add('hidden');
+                statusBox.classList.remove('hidden');
+                connectWebSocket();
+            } else {
+                startButton.disabled = false;
+                startButton.textContent = "Start Liveness Check";
+            }
+        });
+        
+        retryButton.addEventListener('click', () => {
+            resultModal.classList.add('hidden');
+            instructionText.textContent = "Waiting to start...";
+            feedbackText.textContent = "";
+            statusBox.className = 'mt-6 p-4 rounded-lg bg-gray-800 w-full min-h-[100px] flex flex-col items-center justify-center';
+        });
+    </script>
+</body>
+</html>
